@@ -70,6 +70,19 @@ td.lfa{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .kv .w3{grid-column:1/-1}.kv .big{font-size:16px}
 .blk .kv div{background:#fff;border-color:color-mix(in srgb,var(--bd) 40%,#fff)}
 .sheet .blk{break-inside:avoid;padding:8px 12px 10px;margin-bottom:9px}
+/* repetições */
+.dupbox{background:#fdecea;border:1px solid #e6a39e;border-radius:10px;padding:10px 14px;margin-bottom:12px}
+.dupbox.n1{background:#f1efe9;border-color:var(--line)}
+.dupbox ul,dialog.dup ul{margin:6px 0 0;padding-left:0;list-style:none}
+.dupbox li,dialog.dup li{padding:6px 0;border-top:1px solid #0000001a}
+.dupbox li:first-child,dialog.dup li:first-child{border-top:0}
+.bdg{font-size:11px;color:#fff;border-radius:10px;padding:1px 8px;white-space:nowrap}
+.bdg.n3{background:var(--danger)}.bdg.n2{background:#b7791f}.bdg.n1{background:var(--mute)}
+.tags span{display:inline-block;font-size:11px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:1px 8px;margin:3px 4px 0 0}
+dialog.dup{border:0;border-radius:12px;max-width:660px;width:calc(100% - 32px);padding:18px 20px;box-shadow:0 10px 40px rgba(0,0,0,.35)}
+dialog.dup::backdrop{background:rgba(15,24,32,.55)}
+dialog.dup h2{font-size:18px;color:var(--danger)}
+.dact{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
 .empty{padding:40px;text-align:center;color:var(--mute)}
 .count{color:var(--mute);font-size:13px;margin-left:auto}
 /* form */
@@ -388,12 +401,89 @@ async function apagar(id){
   }catch(e){ toast('Erro: '+e.message, true); }
 }
 
+/* ---------- deteção de repetições ---------- */
+// Fio: só conta o Ne (20/1, 24/1, 30/1…); a composição (100% Alg., Pent.…) não interfere. LFA: comparação numérica (48,5 = 48.5).
+const normTxt = s => String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9% ]+/g,' ').replace(/\s+/g,' ').trim();
+const neNorm  = s => { const m=String(s).match(/(\d+(?:[.,]\d+)?)\s*\/\s*(\d+)/); return m ? parseFloat(m[1].replace(',','.'))+'/'+parseInt(m[2],10) : null; };
+const numNorm = s => { const m=String(s).match(/\d+(?:[.,]\d+)?/); return m ? String(parseFloat(m[0].replace(',','.'))) : null; };
+const afNorm  = s => String(s).toLowerCase().replace(/\s+/g,'');
+function sigOf(tipo, d){
+  const sg = {lfa:new Set(), ne:new Set(), af:new Set()};
+  TIPOS[tipo].blocos.filter(b=>b.linhas && b.id!=='ly').forEach(b => {
+    [d, ...(d[b.id+'_mais']||[])].forEach(l => b.f.forEach((x,i) => {
+      const v = l[x.k]; if(!v) return;
+      if(i===0){ const n=neNorm(v); if(n) sg.ne.add(n); }
+      else if(x.k==='lfa' || x.k.endsWith('_lfa')){ const n=numNorm(v); if(n) sg.lfa.add(n); }
+      else if(/afin/.test(x.k)) sg.af.add(afNorm(v));
+    }));
+  });
+  return sg;
+}
+function artSim(a,b){
+  const A=normTxt(a), B=normTxt(b); if(!A||!B) return false; if(A===B) return true;
+  const [sh,lo] = A.length<B.length ? [A,B] : [B,A]; if(sh.length>=8 && lo.includes(sh)) return true;
+  const ta=new Set(A.split(' ')), tb=new Set(B.split(' ')); let n=0; ta.forEach(w=>{ if(tb.has(w)) n++; });
+  return n/(ta.size+tb.size-n) >= .75;
+}
+// nível 3 = repetição provável (tear+LFA+fio ou tear+data+cliente) · 2 = semelhante (dois dos três, ou tear+artigo) · 1 = só artigo semelhante
+function findDup(row, others){
+  const A = sigOf(row.tipo, row.dados), out = [];
+  const inter = (x,y) => [...x].filter(v=>y.has(v));
+  others.forEach(o => {
+    const od = o.dados||{}, B = sigOf(o.tipo, od);
+    const lfa=inter(A.lfa,B.lfa), ne=inter(A.ne,B.ne), af=inter(A.af,B.af);
+    const t = o.tear===row.tear, l=lfa.length>0, n=ne.length>0;
+    const ar = artSim(row.dados.artigo, od.artigo);
+    const cli = !!row.cliente && o.cliente.toLowerCase()===row.cliente.toLowerCase(), dt = o.data===row.data;
+    let nivel = 0;
+    if((t&&l&&n) || (t&&dt&&cli)) nivel=3;
+    else if((t&&l)||(t&&n)||(l&&n)||(t&&ar)) nivel=2;
+    else if(ar) nivel=1;
+    if(!nivel) return;
+    const tags=[]; if(t) tags.push('Mesmo tear'); if(l) tags.push('LFA '+lfa.join(', ')); if(n) tags.push('Fio Ne '+ne.join(', '));
+    if(af.length && (t||l||n)) tags.push('Afinação igual'); if(ar) tags.push('Artigo semelhante'); if(cli) tags.push('Mesmo cliente'); if(dt) tags.push('Mesma data');
+    out.push({o,nivel,tags});
+  });
+  return out.sort((x,y) => y.nivel-x.nivel || y.o.data.localeCompare(x.o.data));
+}
+const NIVEL = {3:'Repetição provável', 2:'Semelhante', 1:'Artigo semelhante'};
+const dupItem = m => `<li><span class="bdg n${m.nivel}">${NIVEL[m.nivel]}</span> <b>Tear ${m.o.tear}</b> · ${esc(TIPOS[m.o.tipo].nome)} · ${fmtData(m.o.data)} · ${esc(m.o.cliente)}${(m.o.dados||{}).artigo?' · '+esc(m.o.dados.artigo):''}
+  <a href="#/ficha/${m.o.id}" target="_blank" rel="noopener">abrir</a><div class="tags">${m.tags.map(x=>`<span>${esc(x)}</span>`).join('')}</div></li>`;
+function confirmDup(m){
+  return new Promise(res => {
+    const dlg = document.createElement('dialog'); dlg.className='dup';
+    dlg.innerHTML = `<h2>Possível repetição</h2><p style="margin-top:0">Já existem afinações parecidas com esta (tear, LFA, fio, afinação e artigo):</p><ul>${m.slice(0,6).map(dupItem).join('')}</ul>${m.length>6?`<p>… e mais ${m.length-6}.</p>`:''}
+      <div class="dact"><button type="button" class="btn" value="no">Voltar e rever</button><button type="button" class="btn pri" value="yes">Guardar mesmo assim</button></div>`;
+    document.body.appendChild(dlg);
+    dlg.addEventListener('click', e => { const b=e.target.closest('button'); if(b){ dlg.close(); dlg.remove(); res(b.value==='yes'); } });
+    dlg.addEventListener('cancel', () => { dlg.remove(); res(false); });
+    dlg.showModal();
+  });
+}
+
+/* ---------- mudar o tipo de artigo (mantém os campos que existem no novo tipo) ---------- */
+const ALIAS = [['afinacao','afin_fio','j_afin'], ['lycra_afin','afin_lycra','ly_afin'], ['fio','fio_jersey'], ['lfa','j_lfa'], ['lycra_desc','fio_lycra']];
+function converter(dados, de, para){
+  const mapKey = k => { if(KB[para][k]) return k; const g=ALIAS.find(a=>a.includes(k)); return g ? (g.find(x=>x!==k && KB[para][x]) || null) : null; };
+  const out = {}, perdidos = [];
+  const mapObj = (o, alvo, nome) => Object.entries(o).forEach(([k,v]) => { const nk=mapKey(k); if(nk && !(nk in alvo)) alvo[nk]=v; else perdidos.push(nome(k)); });
+  mapObj(Object.fromEntries(Object.entries(dados).filter(([k,v]) => !Array.isArray(v))), out, k => labelOf(de,k));
+  TIPOS[de].blocos.filter(b=>b.linhas && (dados[b.id+'_mais']||[]).length).forEach(b => {
+    const nb = TIPOS[para].blocos.find(x=>x.id===b.id && x.linhas);
+    if(!nb){ perdidos.push(`${b.t} (${dados[b.id+'_mais'].length} linha(s) adicionais)`); return; }
+    const linhas = dados[b.id+'_mais'].map(l => { const o={}; mapObj(l, o, k => labelOf(de,k)); return o; }).filter(o=>Object.keys(o).length);
+    if(linhas.length) out[b.id+'_mais']=linhas;
+  });
+  return {dados:out, perdidos:[...new Set(perdidos)]};
+}
+
 /* ---------- formulário ---------- */
 const sty = c => `--bd:${PAL[c].bd};--bg:${PAL[c].bg};--tx:${PAL[c].tx}`;
-async function viewForm({tipo, reg, copia}){
+async function viewForm({tipo, reg, copia, draft, aviso}){
   const edit = !!reg; const src = reg || copia;
-  tipo = tipo || reg.tipo; const t = TIPOS[tipo];
-  const d = src ? (src.dados||{}) : {};
+  tipo = tipo || (draft && draft.tipo) || reg.tipo; const t = TIPOS[tipo];
+  const base = draft || src;                    // draft = o que já estava escrito quando se muda o tipo
+  const d = base ? (base.dados||{}) : {};
   const clientes = [...new Set(S.regs.map(r=>r.cliente))].sort((a,b)=>a.localeCompare(b,'pt'));
   // uma linha de fio: fio + LFA + afinação + pontos, lado a lado
   const rowHtml = (b,v,extra) => `<div class="yrow ${extra?'extra':''}" style="--n:${b.f.length-1}">` +
@@ -405,28 +495,25 @@ async function viewForm({tipo, reg, copia}){
 
   app.innerHTML = `<form id="rf" autocomplete="off" style="max-width:1600px;margin:0 auto">
     <h1><span class="chip" style="background:${t.cor}1a;color:${t.cor}">${esc(t.nome)}</span> ${edit?'Editar afinação':copia?'Nova afinação (cópia)':'Nova afinação'}</h1>
+    ${aviso?`<div class="notice">${esc(aviso)}</div>`:''}
+    <div id="dupbox" class="dupbox" hidden></div>
     <section class="blk" style="${sty('id')}"><h2>Identificação</h2><div class="grid">
-      <label class="f"><span class="req">Nº Tear</span><input name="tear" type="number" min="1" required inputmode="numeric" value="${src?src.tear:''}"></label>
-      <label class="f"><span class="req">Data</span><input name="data" type="date" required value="${edit?src.data:hoje()}"></label>
-      <label class="f w2"><span class="req">Cliente</span><input name="cliente" list="dl-cli" required value="${esc(src?src.cliente:'')}"></label>
+      <label class="f w2"><span>Tipo de artigo</span><select id="tipoSel">${Object.entries(TIPOS).map(([k,x])=>`<option value="${k}" ${k===tipo?'selected':''}>${esc(x.nome)}</option>`).join('')}</select></label>
+      <label class="f"><span class="req">Nº Tear</span><input name="tear" type="number" min="1" required inputmode="numeric" value="${base&&base.tear?base.tear:''}"></label>
+      <label class="f"><span class="req">Data</span><input name="data" type="date" required value="${draft?draft.data:(edit?src.data:hoje())}"></label>
+      <label class="f w2"><span class="req">Cliente</span><input name="cliente" list="dl-cli" required value="${esc(base?base.cliente:'')}"></label>
       <datalist id="dl-cli">${clientes.map(c=>`<option value="${esc(c)}">`).join('')}</datalist>
     </div></section>
     ${t.blocos.map(blkHtml).join('')}
-    <section class="blk" style="${sty('id')}"><h2>Observações</h2><label class="f"><textarea name="observacoes">${esc(src?src.observacoes:'')}</textarea></label></section>
+    <section class="blk" style="${sty('id')}"><h2>Observações</h2><label class="f"><textarea name="observacoes">${esc(base?base.observacoes:'')}</textarea></label></section>
     <div class="formbar"><button class="btn pri" id="save">Guardar</button><a class="btn" href="${edit?'#/ficha/'+reg.id:'#/tipo/'+tipo}">Cancelar</a></div>
   </form>`;
 
-  $('#rf').addEventListener('click', e => {
-    const add = e.target.closest('.addfio'), rm = e.target.closest('.rmfio');
-    if(add){ const sec=add.closest('[data-b]'), b=t.blocos.find(x=>x.id===sec.dataset.b), rows=$('.rows',sec);
-      rows.insertAdjacentHTML('beforeend', rowHtml(b,{},true)); rows.lastElementChild.querySelector('input').focus(); }
-    if(rm) rm.closest('.yrow').remove();
-  });
-
-  $('#rf').onsubmit = async e => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const row = { tipo, tear:+fd.get('tear'), data:fd.get('data'), cliente:fd.get('cliente').trim(), observacoes:(fd.get('observacoes')||'').trim()||null, dados:{} };
+  const form = $('#rf');
+  // lê o formulário (usado ao guardar, ao mudar de tipo e na verificação de repetições)
+  const collect = () => {
+    const fd = new FormData($('#rf'));
+    const row = { tipo, tear:parseInt(fd.get('tear'),10)||null, data:fd.get('data'), cliente:(fd.get('cliente')||'').trim(), observacoes:(fd.get('observacoes')||'').trim()||null, dados:{} };
     t.blocos.forEach(b => {
       b.f.forEach(x => { const v=(fd.get('d_'+x.k)||'').trim(); if(v) row.dados[x.k]=v; });
       if(b.linhas){
@@ -434,8 +521,46 @@ async function viewForm({tipo, reg, copia}){
         if(ex.length) row.dados[b.id+'_mais']=ex;
       }
     });
-    const dup = S.regs.find(r => r.tipo===tipo && r.tear===row.tear && r.data===row.data && r.cliente.toLowerCase()===row.cliente.toLowerCase() && (!edit || r.id!==reg.id));
-    if(dup && !confirm('Já existe uma afinação deste tipo para o mesmo tear, data e cliente.\nGuardar mesmo assim?')) return;
+    return row;
+  };
+  const outros = () => S.regs.filter(r => !edit || r.id!==reg.id);
+  // ao editar, só avisa de repetições NOVAS (as que o registo já tinha antes da edição não voltam a incomodar)
+  const prev = new Map(edit ? findDup(reg, outros()).map(x => [x.o.id, x.nivel]) : []);
+  const novas = m => edit ? m.filter(x => x.nivel > (prev.get(x.o.id)||0)) : m;
+
+  $('#rf').addEventListener('click', e => {
+    const add = e.target.closest('.addfio'), rm = e.target.closest('.rmfio');
+    if(add){ const sec=add.closest('[data-b]'), b=t.blocos.find(x=>x.id===sec.dataset.b), rows=$('.rows',sec);
+      rows.insertAdjacentHTML('beforeend', rowHtml(b,{},true)); rows.lastElementChild.querySelector('input').focus(); }
+    if(rm){ rm.closest('.yrow').remove(); live(); }
+  });
+
+  // mudar o tipo de artigo sem apagar a afinação
+  $('#tipoSel').onchange = e => {
+    const novo = e.target.value, cur = collect(), c = converter(cur.dados, tipo, novo);
+    if(!edit && /^#\/novo\//.test(location.hash)) history.replaceState(null,'','#/novo/'+novo);
+    drawTabs(novo);
+    viewForm({tipo:novo, reg, copia, draft:{...cur, tipo:novo, dados:c.dados},
+      aviso:`Tipo alterado de ${TIPOS[tipo].nome} para ${TIPOS[novo].nome} (ainda não guardado).` +
+        (c.perdidos.length ? ` Estes campos não existem no novo tipo e não serão guardados: ${c.perdidos.join(', ')}.` : ' Todos os campos foram mantidos.')});
+  };
+
+  // aviso de repetições enquanto se escreve
+  let tm;
+  const live = () => { clearTimeout(tm); tm = setTimeout(() => {
+    if($('#rf')!==form) return;   // o formulário já foi substituído (outra página ou outro tipo)
+    const m = novas(findDup(collect(), outros())), box = $('#dupbox'); if(!box) return;
+    box.hidden = !m.length; if(!m.length) return;
+    box.className = 'dupbox n'+m[0].nivel;
+    box.innerHTML = `<b>${m[0].nivel>=2?'Atenção: possível repetição de registo':'Artigo semelhante já registado'}</b><ul>${m.slice(0,4).map(dupItem).join('')}</ul>${m.length>4?`<div style="margin-top:4px">… e mais ${m.length-4}</div>`:''}`;
+  }, 350); };
+  $('#rf').addEventListener('input', live);
+
+  $('#rf').onsubmit = async e => {
+    e.preventDefault();
+    const row = collect();
+    const m = novas(findDup(row, outros())).filter(x => x.nivel>=2);
+    if(m.length && !(await confirmDup(m))) return;
     const btn=$('#save'); btn.disabled=true; btn.textContent='A guardar…';
     try{
       let id;
