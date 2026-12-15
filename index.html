@@ -83,6 +83,10 @@ dialog.dup{border:0;border-radius:12px;max-width:660px;width:calc(100% - 32px);p
 dialog.dup::backdrop{background:rgba(15,24,32,.55)}
 dialog.dup h2{font-size:18px;color:var(--danger)}
 .dact{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
+.list tr.fr th{padding:4px 6px;background:#faf8f3;border-bottom:2px solid var(--line)}
+.list tr.fr input{width:100%;min-width:64px;border:1px solid var(--line);border-radius:6px;padding:5px 7px;font-size:12px;background:#fff;font-weight:400;text-transform:none;letter-spacing:0}
+.list tr.fr input:focus{outline:2px solid var(--accent);border-color:var(--accent)}
+.list tr.hr th{border-bottom:0;padding-bottom:2px}
 .empty{padding:40px;text-align:center;color:var(--mute)}
 .count{color:var(--mute);font-size:13px;margin-left:auto}
 /* form */
@@ -127,7 +131,12 @@ label.f textarea{min-height:70px;resize:vertical}
 /* mobile: tabela vira cartões */
 @media (max-width:720px){
   main{padding:10px}
-  table.list thead{display:none}
+  table.list thead{display:block;background:#faf8f3;border-bottom:1px solid var(--line)}
+  table.list thead tr.hr{display:none}
+  table.list thead tr.fr{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px}
+  table.list thead tr.fr th{display:block;padding:0;border:0;background:none;position:static}
+  table.list thead tr.fr th.nf{display:none}
+  table.list thead tr.fr th.hide-m{display:block}
   table.list,table.list tbody,table.list tr,table.list td{display:block;width:100%}
   table.list tr.row{padding:10px 12px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:auto 1fr auto;gap:2px 10px}
   table.list td{border:0;padding:1px 0}
@@ -264,7 +273,7 @@ const CFG = window.APP_CONFIG || {};
 const T_REG='teares_afinacoes';
 const configured = CFG.SUPABASE_URL && !/SEU-PROJETO/.test(CFG.SUPABASE_URL) && CFG.SUPABASE_ANON_KEY && !/COLE-AQUI/.test(CFG.SUPABASE_ANON_KEY);
 let sb = null;
-const S = { user:null, regs:[], filt:{q:'',tear:'',cliente:'',ano:''} };
+const S = { user:null, regs:[], filt:{} };
 
 const $ = (s,r=document) => r.querySelector(s);
 const $$ = (s,r=document) => [...r.querySelectorAll(s)];
@@ -343,45 +352,47 @@ function viewEscolher(){
 function viewList(tipo){
   const t = tipo && TIPOS[tipo];
   const base = S.regs.filter(r => !tipo || r.tipo===tipo);
-  const tears = [...new Set(base.map(r=>r.tear))].sort((a,b)=>a-b);
-  const clientes = [...new Set(base.map(r=>r.cliente))].sort((a,b)=>a.localeCompare(b,'pt'));
-  const anos = [...new Set(base.map(r=>r.data.slice(0,4)))].sort().reverse();
+  const A = r => r.dados||{};
+  // colunas da lista: cada uma tem o seu próprio campo de pesquisa por baixo do cabeçalho
+  const cols = [
+    ...(t ? [] : [{id:'tipo', h:'Tipo', txt:r=>TIPOS[r.tipo].nome, html:r=>`<span class="chip" style="background:${TIPOS[r.tipo].cor}1a;color:${TIPOS[r.tipo].cor}">${esc(TIPOS[r.tipo].nome)}</span>`}]),
+    {id:'tear', h:'Tear', txt:r=>String(r.tear), cls:'tear', start:true},
+    {id:'data', h:'Data', txt:r=>fmtData(r.data)},
+    {id:'cliente', h:'Cliente', txt:r=>r.cliente},
+    {id:'artigo', h:'Artigo', txt:r=>A(r).artigo||'', cls:'art'},
+    {id:'lfa', h:'LFA', cls:'lfa', txt:r=>vals(r.tipo,A(r),TIPOS[r.tipo].lfa).join(' '),
+      html:r=>{ const v=vals(r.tipo,A(r),TIPOS[r.tipo].lfa); return esc(v[0])+(v.length>1?` <small>+${v.length-1}</small>`:''); }},
+    ...(t ? t.cols.map(k => ({id:k, h:labelOf(tipo,k), txt:r=>val(r.tipo,A(r),k), cls:'hide-m'}))
+          : [{id:'fio', h:'Fio', cls:'hide-m', txt:r=>val(r.tipo,A(r),'fio')||val(r.tipo,A(r),'fio_jersey')},
+             {id:'afin', h:'Afinação', cls:'hide-m', txt:r=>val(r.tipo,A(r),'afinacao')||val(r.tipo,A(r),'afin_fio')||val(r.tipo,A(r),'j_afin')}]),
+    {id:'obs', h:'Observações', txt:r=>r.observacoes||'', cls:'hide-m obs'}
+  ];
   app.innerHTML = `
     <div class="toolbar">
       <h1 style="margin:0 12px 0 0">${t?esc(t.nome):'Todas as afinações'}</h1>
-      <input type="search" id="q" placeholder="Pesquisar (cliente, artigo, fio, LFA, observações…)" value="${esc(S.filt.q)}">
-      <select id="ftear"><option value="">Todos os teares</option>${tears.map(x=>`<option ${S.filt.tear==x?'selected':''}>${x}</option>`).join('')}</select>
-      <select id="fcli"><option value="">Todos os clientes</option>${clientes.map(x=>`<option ${S.filt.cliente===x?'selected':''}>${esc(x)}</option>`).join('')}</select>
-      <select id="fano"><option value="">Todos os anos</option>${anos.map(x=>`<option ${S.filt.ano===x?'selected':''}>${x}</option>`).join('')}</select>
+      <span class="count" id="cntn"></span>
+      <button class="btn" id="limpar">Limpar pesquisa</button>
       <a class="btn acc" href="${t?'#/novo/'+tipo:'#/novo'}">+ Novo registo</a>
     </div>
-    <div class="tbl-wrap"><table class="list"><thead id="thead"></thead><tbody id="tb"></tbody></table><div id="cnt" class="empty" hidden></div></div>`;
-  const colsT = t ? t.cols : ['fio','afin'];
-  const hdr = k => k==='fio' && !t ? 'Fio' : k==='afin' && !t ? 'Afinação' : labelOf(tipo,k);
-  $('#thead').innerHTML = `<tr>${t?'':'<th>Tipo</th>'}<th>Tear</th><th>Data</th><th>Cliente</th><th>Artigo</th><th>LFA</th>` +
-    colsT.map(k=>`<th class="hide-m">${esc(hdr(k))}</th>`).join('') + `<th class="hide-m">Observações</th><th></th></tr>`;
+    <div class="tbl-wrap"><table class="list"><thead>
+      <tr class="hr">${cols.map(c=>`<th class="${c.cls&&c.cls.includes('hide-m')?'hide-m':''}">${esc(c.h)}</th>`).join('')}<th></th></tr>
+      <tr class="fr">${cols.map(c=>`<th class="${c.cls&&c.cls.includes('hide-m')?'hide-m':''}"><input type="search" data-c="${c.id}" placeholder="${esc(c.h)}" value="${esc(S.filt[c.id]||'')}" aria-label="Pesquisar em ${esc(c.h)}"></th>`).join('')}<th class="nf"></th></tr>
+    </thead><tbody id="tb"></tbody></table><div id="cnt" class="empty" hidden></div></div>`;
+  // normaliza para comparar: sem acentos/maiúsculas e vírgula = ponto (48,5 = 48.5)
+  const nf = x => String(x??'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/,/g,'.').trim();
   const draw = () => {
-    S.filt.q=$('#q').value; S.filt.tear=$('#ftear').value; S.filt.cliente=$('#fcli').value; S.filt.ano=$('#fano').value;
-    const q = S.filt.q.trim().toLowerCase();
-    const rows = base.filter(r =>
-      (!S.filt.tear || String(r.tear)===S.filt.tear) && (!S.filt.cliente || r.cliente===S.filt.cliente) &&
-      (!S.filt.ano || r.data.startsWith(S.filt.ano)) &&
-      (!q || (r.cliente+' '+(r.observacoes||'')+' '+flat(r.dados)+' '+r.tear).toLowerCase().includes(q)));
-    $('#tb').innerHTML = rows.map(r => {
-      const rt = TIPOS[r.tipo]; const d = r.dados||{};
-      return `<tr class="row" data-id="${r.id}">
-        ${t?'':`<td><span class="chip" style="background:${rt.cor}1a;color:${rt.cor}">${esc(rt.nome)}</span></td>`}
-        <td class="tear">${r.tear}</td><td>${fmtData(r.data)}</td><td>${esc(r.cliente)}</td>
-        <td class="art">${esc(d.artigo)}</td><td class="lfa">${esc(vals(r.tipo,d,rt.lfa)[0])}${vals(r.tipo,d,rt.lfa).length>1?` <small>+${vals(r.tipo,d,rt.lfa).length-1}</small>`:''}</td>
-        ${t ? t.cols.map(k=>`<td class="hide-m">${esc(val(r.tipo,d,k))}</td>`).join('')
-            : `<td class="hide-m">${esc(val(r.tipo,d,'fio')||val(r.tipo,d,'fio_jersey'))}</td><td class="hide-m">${esc(val(r.tipo,d,'afinacao')||val(r.tipo,d,'afin_fio')||val(r.tipo,d,'j_afin'))}</td>`}
-        <td class="hide-m obs" title="${esc(r.observacoes)}">${esc(r.observacoes)}</td>
-        <td class="acts"><a class="btn sm" href="#/ficha/${r.id}">Ficha</a> <a class="btn sm" href="#/editar/${r.id}">Editar</a>
-          <a class="btn sm" href="#/duplicar/${r.id}">Duplicar</a> <button class="btn sm dng" data-del="${r.id}">Eliminar</button></td></tr>`;
-    }).join('');
-    const c=$('#cnt'); c.hidden = rows.length>0; c.textContent = base.length ? 'Nenhum registo com estes filtros.' : 'Ainda não há registos. Use “+ Novo registo” ou importe o Excel em Ferramentas.';
+    $$('thead input').forEach(i => { S.filt[i.dataset.c] = i.value; });
+    const ativos = cols.filter(c => nf(S.filt[c.id]));
+    const rows = base.filter(r => ativos.every(c => { const q=nf(S.filt[c.id]), v=nf(c.txt(r)); return c.start ? v.startsWith(q) : v.includes(q); }));
+    $('#tb').innerHTML = rows.map(r => `<tr class="row" data-id="${r.id}">` +
+      cols.map(c => `<td class="${c.cls||''}">${c.html ? c.html(r) : esc(c.txt(r))}</td>`).join('') +
+      `<td class="acts"><a class="btn sm" href="#/ficha/${r.id}">Ficha</a> <a class="btn sm" href="#/editar/${r.id}">Editar</a>
+        <a class="btn sm" href="#/duplicar/${r.id}">Duplicar</a> <button class="btn sm dng" data-del="${r.id}">Eliminar</button></td></tr>`).join('');
+    const c=$('#cnt'); c.hidden = rows.length>0; c.textContent = base.length ? 'Nenhum registo com esta pesquisa.' : 'Ainda não há registos. Use “+ Novo registo” ou importe o Excel em Ferramentas.';
+    $('#cntn').textContent = rows.length===base.length ? `${base.length} registos` : `${rows.length} de ${base.length} registos`;
   };
-  ['q','ftear','fcli','fano'].forEach(id => $('#'+id).addEventListener(id==='q'?'input':'change', draw));
+  $('thead').addEventListener('input', draw);
+  $('#limpar').onclick = () => { S.filt = {}; $$('thead input').forEach(i => i.value=''); draw(); };
   $('#tb').onclick = async e => {
     const del = e.target.closest('[data-del]');
     if(del){ e.stopPropagation(); return apagar(del.dataset.del); }
